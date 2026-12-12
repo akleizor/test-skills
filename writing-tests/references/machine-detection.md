@@ -20,24 +20,24 @@ same call a different way, and its failure message names the exact call site.
 
 ## Detectability per pitfall
 
-Keyed to the SKILL.md catalogue.
+Keyed to the shapes in `SKILL.md`, `references/time-and-processes.md`, and `references/pitfall-catalogue.md`.
 
-| # | Shape | Kind | Status |
-| --- | --- | --- | --- |
-| 1, 3 | Stopwatch assertions (two clock reads subtracted inside an assertion) | Static | Implementable today; a working syntax-tree check exists in at least one repository. Not in any general-purpose linter. |
-| 2 | Clock-derived value inside a numeric tolerance | Static | Same check, same status |
-| 4 | Fake clock driven by read count | None | Deliberately not enforced. Distinguishing it from a legitimate call-counted stub is semantic, not syntactic. Review-time only. |
-| 5 | Numeric timeout literal on a real process call in a test | Static | **The clearest open gap.** No assertion is involved, so every existing clock check misses it. |
-| 6 | Live resource where a seam would do | Runtime | A fail-closed socket and process guard is the right instrument |
-| 7 | Test resolves a real home directory | Runtime | Autouse guard failing on any write outside the temporary root |
-| 8 | Coupled to implementation detail | Weak static | An assertion on a call count is greppable but often legitimate. Advisory at best. |
-| 9 | Vacuous assertion (asserting a literal truth) | Static | Trivial, language-agnostic, high precision |
-| 10 | Test double silently answers unmodeled input | Runtime | The double raises; this is a design rule, not an external check |
-| 11 | Module-level mutation of the module table in a test file | Static | Implementable; narrow and high precision |
-| 12 | Expensive per-test setup | Measurement | Per-fixture and per-call cost census |
-| 13 | Eager heavy import | Measurement | Import-time budget, plus a test asserting the submodule is absent after importing the package |
-| 14 | Retry or flaky marker added without a linked issue | Static | Converts a silent retry into a tracked one |
-| - | Suite growth and nondeterminism debt | Measurement | The periodic census; see `references/suite-lifecycle.md` |
+| Shape | Kind | Status |
+| --- | --- | --- |
+| Stopwatch assertions (two clock reads subtracted inside an assertion) | Static | Implemented in repo AST linters (e.g., `bin/test-lint` for Python); review-time elsewhere. |
+| Clock-derived value inside a numeric tolerance | Static | Same check, same status |
+| Fake clock driven by read count | None | Deliberately not enforced. Distinguishing it from a legitimate call-counted stub is semantic, not syntactic. Review-time only. |
+| Numeric timeout literal on a real process call in a test | Static | Implemented in repo AST linters (e.g., `bin/test-lint` for Python); review-time in other repos/languages. |
+| Live resource where a seam would do | Runtime | A fail-closed socket and process guard is the right instrument |
+| Test writes inside a real home directory | Runtime | In-process autouse audit-hook guard failing on writes outside temporary roots (subprocesses still require review) |
+| Coupled to implementation detail | Weak static | An assertion on a call count is greppable but often legitimate. Advisory at best. |
+| Vacuous assertion (asserting a literal truth) | Static | Trivial, language-agnostic, high precision |
+| Test double silently answers unmodeled input | Runtime | The double raises; this is a design rule, not an external check |
+| Module-level mutation of the module table in a test file | Static | Implementable; narrow and high precision |
+| Expensive per-test setup | Measurement | Per-fixture and per-call cost census |
+| Eager heavy import | Measurement | Import-time budget, plus a test asserting the submodule is absent after importing the package |
+| Retry or flaky marker added without a linked issue | Static | Converts a silent retry into a tracked one |
+| Suite growth and nondeterminism debt | Measurement | The periodic census; see `references/suite-lifecycle.md` |
 
 ## Writing a static check that survives
 
@@ -110,6 +110,6 @@ than admitting it:
 - **Whether a test asserts the behavior or the mechanism** is the judgment the whole
   skill exists to teach.
 
-These stay in review, in this skill, and in the pre-commit checklist. The correct split
+These stay in review and in this skill. The correct split
 is to automate every shape that *is* syntactic, precisely so that review attention is
 spent on the three that are not.

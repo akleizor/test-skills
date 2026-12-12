@@ -29,12 +29,16 @@ A test is a claim about observable behavior that a machine can re-check determin
 3. **In which tier?** Tier by measured duration and reliability, not by unit-vs-integration label. Tier by platform too: keep pure logic in standard-library files so its checks run on the cheap Linux pool, and pin only platform-framework checks to scarce hardware (macOS/GPU).
 4. **Which existing test is nearest?** Search by behavior, then follow the authoring order below before creating a new function.
 
-## Semantic pitfalls (review-time judgment)
+## Pitfalls and remedies
 
-Machine-detectable pitfalls (stopwatch assertions, clock tolerances, literal subprocess `timeout=` bounds, and writes to the real home directory) are enforced mechanically by the repo's linter and test runtime guard (`references/machine-detection.md`). Focus review judgment on the semantic shapes no linter can settle:
+Where a repository provides static test linting (e.g., `bin/test-lint`) and a session real-home write guard, the first four shapes below are caught mechanically for Python; in other repositories, languages (including Swift), and subprocesses, enforce them in review (`references/machine-detection.md`). The remaining shapes are semantic and always require review judgment:
 
 | Shape | Remedy |
 | --- | --- |
+| Stopwatch assertion (`t1 - t0` inside `assert`) | Inject a clock or assert the behavioral outcome directly |
+| Clock-derived value inside `approx()` / numeric tolerance | Inject the clock so the expected value is exact |
+| Numeric literal `timeout=` on a subprocess call | Remove the spawn, or bind hangs with the suite's shared constant |
+| Test writes inside the real OS home directory | Write under `tmp_path` or patch the module's path resolver (never `os.path.expanduser`) |
 | Fake clock driven by read count ("calls 1-4 then call 5") | Drive the fake from state; `sleep` advances it |
 | Real privileged or live resource where a seam would do | Inject synthetic bytes at the I/O chokepoint; keep a real-process test only for distinct process-level contracts (exit, stdout/stderr, signals, env, encoding) and bound hangs with the suite's shared constant |
 | Coupled to implementation detail (incidental `call_count`, sync-vs-thread) | Assert the observable outcome; assert call patterns only when the call itself is the documented contract (cleanup, messaging, polling) |
