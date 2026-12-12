@@ -1,8 +1,7 @@
 # Pitfall catalogue
 
-The shapes that are not about time or live resources. For those two families see
-`references/time-and-processes.md`, which carries shapes 1 through 7 of the SKILL.md
-table in full.
+The shapes that are not about time or live resources. For time, process, and real-home
+resource pitfalls see `references/time-and-processes.md`.
 
 Each entry: the shape, what it cost somewhere real, the remedy, and whether a machine
 can catch it. Detector designs are in `references/machine-detection.md`.
