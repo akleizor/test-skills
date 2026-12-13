@@ -15,9 +15,6 @@ Use only when measured wall clock blocks the dev inner loop (multi-minute runs, 
 | --- | --- |
 | Authoring a new test, fixture, or double; merging/deleting tests | `writing-tests` |
 | Red-green TDD sequence | `superpowers:test-driven-development` |
-| Coverage gate and restructure-over-exclude | `maintaining-full-coverage` |
-| Post-change product verification | `smoke-test` |
-| Untestable hardware-bound code (never improvise a skip) | `escalate-over-shortcut` |
 
 ## Profile-first decision tree
 

@@ -17,10 +17,7 @@ A test is a claim about observable behavior that a machine can re-check determin
 | Situation | Owning skill |
 | --- | --- |
 | Measured test slowness blocks the inner loop (setup, fixtures, parallelism, tiering) | `fast-tests` |
-| Coverage percentage, lint findings, whether you may declare done | `maintaining-full-coverage` |
 | Whether a failing test comes before production code | `superpowers:test-driven-development` |
-| Confirming the product works after a change | `smoke-test` |
-| No honest test is reachable and you are tempted to fake one | `escalate-over-shortcut` |
 
 ## Before you write: four questions
 
