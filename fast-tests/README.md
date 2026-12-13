@@ -35,6 +35,8 @@ fast-tests/
     process-cleanup.md              snapshot-then-kill-tree + ppid tracking
     tiering.md                      wall-clock-based tagging
     pitfalls.md                     cross-cutting anti-patterns
+    verified-fakes.md               contract suites and spawn-count guards
+    ci-pipeline.md                  hardware-limit CI/CD pipeline methodology
   evals/                            pushback-style eval harness (dev-only)
   workspace/                        eval scratch + canned mock_repo (dev-only)
 ```
