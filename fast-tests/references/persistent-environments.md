@@ -122,4 +122,5 @@ public class ApiFixture : IAsyncLifetime {
 When parallel agents share a persistent emulator or daemon, port and PID conflicts emerge.
 The pattern: allocate ports from a per-agent range (agent 1 uses 5555–5559, agent 2 uses 5560–5564) rather than competing over a single fixed port.
 On test exit, clean up reliably - `atexit` hook in Python, `try/finally` in JVM and .NET, signal traps where daemons need SIGTERM.
+For slow idempotent one-time configuration on a long-lived emulator, simulator, or container (UI/locale settings, seeded schema, daemon warm-up), write a stamp file keyed by instance ID and remove it on every erase or recreate path so warm runs skip repeated IPC stalls without drifting out of sync.
 See `superpowers:dispatching-parallel-agents` for the broader orchestration pattern.
