@@ -4,32 +4,39 @@ Push standalone CI wall clock (`pull_request` and `push: main`) toward its theor
 
 ## 1. Compute the theoretical lower bound before tuning
 
-A pipeline that applies every technique below and still takes 10 minutes is still wrong. Before editing any workflow, bound the minimum achievable wall clock per runner pool `r` from first principles (Brent's theorem + Amdahl's law):
+A pipeline that applies every technique below and still takes 10 minutes is still wrong. Before editing any workflow, bound the minimum achievable makespan from first principles (Graham/Brent DAG work–span theorem) with setup, artifact transfers, and cross-pool dependency edges modeled inside the DAG:
 
 ```text
-T_floor = T_hops + max_r max(T_span(r), T_work_min(r) / (P_eff(r) * w_eff(r)))
+T_floor = max(T_span_DAG, max_r (T_work_min(r) / (P_eff(r) * w_eff(r))))
 ```
 
-- **`T_hops`** — irreducible fixed overhead per sequential job boundary (`hops * (dispatch + checkout + env restore)`).
-- **`T_work_min(r)`** — information-theoretic minimal serial CPU work on pool `r`: only the transitive closure of checks and tests whose inputs changed since the last verified state (`0` on a verified merge-tree hit).
-- **`T_span(r)`** — critical-path span on pool `r`: the single longest unsplittable test, compilation unit, or environment setup step. No shard count beats `T_span`.
-- **`P_eff(r)` and `w_eff(r)`** — effective free concurrent runner slots in pool `r` (`sum(floor(allocatable_i / task_reservation))` minus concurrent workloads) and effective intra-slot worker parallelism (`w_eff` degrades when host CPUs are oversubscribed).
+- **`T_span_DAG`** — longest serial dependency chain through the whole workflow DAG, summing irreducible dispatch, checkout, setup, artifact transfer, and unsplittable work along that critical chain (a 300 s Linux build feeding a 300 s macOS test has `T_span_DAG >= 600 s` plus handoff overhead, never `max(300, 300)`). No shard count beats `T_span_DAG`.
+- **`T_work_min(r)`** — minimal sound serial CPU work on pool `r`: the transitive closure of checks and tests whose inputs, execution environment, or check set changed since the last proven-equivalent run (`0` only when the exact check set and inputs match a verified stamp).
+- **`P_eff(r)` and `w_eff(r)`** — effective free concurrent runner slots in pool `r` (`sum(floor(allocatable_i / task_reservation))` bounded by host cgroup/slice limits minus concurrent workloads) and effective intra-slot worker parallelism (`w_eff` degrades when host CPUs are oversubscribed).
 
-Two secondary laws govern sharding and queueing:
+Two secondary approximations guide sharding and queueing (state and verify their assumptions against measured shard makespans):
 
-- **Bulk-arrival wave cliff vs steady-state queueing:** For a single run offering `N = |matrix_axes| * k + |siblings|` concurrent jobs onto `P_eff` free slots (`D^[N]/D/c`), queue wait jumps by whole wave durations: `T_queue ≈ (ceil(N / P_eff) - 1) * T_shard` (zero while `N <= P_eff`, one full shard duration once `N > P_eff`). Across concurrent PRs (`M^[N]/G/c`), keep steady-state utilization `ρ = λ * E[S] / c < 1` with headroom.
-- **Shard knee (`k*`):** Each shard pays fixed setup `c_setup` (and fanout adds fan-out + fan-in gate latency `c_hop`), so `T(k) ≈ c_hop + c_setup + T_slot / k` bounded below by `T_span`, where `T_slot = T_work_min / w_eff` is single-slot wall time. Fanout beats 1-hop inline only when `T_slot > (k / (k - 1)) * (c_hop + c_setup)` (e.g., `> 2 * (c_hop + c_setup)` for `k = 2`), and stops paying once `T_slot / k <= max(T_span, budget)`.
+- **Bulk-arrival wave cliff vs steady-state queueing (estimate):** Under equal-duration jobs arriving together onto `P_eff` idle identical slots (`D^[N]/D/c`), offering `N = |matrix_axes| * k + |siblings|` concurrent jobs yields wave wait `T_queue ≈ (ceil(N / P_eff) - 1) * T_shard` (zero while `N <= P_eff`, jumping by a wave once `N > P_eff`; reserving 1 slot is optional headroom for concurrent runs; mixed-duration siblings smooth the step). Across concurrent PR batches arriving at rate `λ` (`M^[N]/G/c`), steady-state utilization uses the full batch service sum: `ρ = λ * E[sum_i S_i] / c < 1`.
+- **Shard knee (`k*`, estimate):** Assuming balanced shards, no queueing, and incremental setup `c_setup` (plus fan-out + fan-in gate latency `c_hop`), `T(k) ≈ c_hop + c_setup + T_slot / k` bounded below by `T_span_DAG`, where `T_slot = T_work_min / w_eff`. Fanout beats 1-hop inline only when `T_slot > (k / (k - 1)) * (c_hop + c_setup)`, and stops paying once `T_slot / k <= max(T_span, budget)`.
 
-Separate three measured clocks on real standalone PR and push runs — **queue wait** (`started_at - created_at`), **job wall clock** (`completed_at - started_at`), and **critical path** (`max(completed_at) - run_created_at`) — then diagnose the gap `T_actual - T_floor`:
+Separate three measured clocks on real standalone PR and push runs — **queue wait** (`started_at - created_at`), **job wall clock** (`completed_at - started_at`), and **observed makespan** (`max(completed_at) - run_created_at`, which includes queue delay and is not `T_span_DAG`) — then diagnose `T_actual - T_floor`:
 
 | Dominant gap term | What it proves | Primary lever |
 | --- | --- | --- |
 | `T_queue >> T_dispatch` | Wave overflow (`N > P_eff`), multi-axis matrix burst, or stranded node capacity | Allocatable bin-packing, matrix-aware concurrency ceiling (Section 3) |
 | `T_setup >> c_min` | Multi-hop handoffs, archive cache I/O, or per-shard duplicate work | Hop elimination (Section 2), static dedup & host caches (Sections 4–5) |
-| `T_span` dominates | Monolithic build, unsplit mega-test, or repeated stateful setup | Node expansion (Section 4), incremental builds & env stamps (Section 5) |
-| `T_work_min / (P_eff * w_eff)` dominates | Running unaffected tests, duplicating portable tests on scarce OS, or CPU oversubscription | Affected selection, cross-OS peer complement, elastic LPT shards (Sections 3–4) |
+| `T_span_DAG` dominates | Serial cross-pool chain, monolithic build, unsplit mega-test, or repeated stateful setup | DAG flattening, node expansion (Section 4), incremental builds & env stamps (Section 5) |
+| `T_work_min / (P_eff * w_eff)` dominates | Running unaffected tests, duplicating portable tests on scarce OS, or CPU oversubscription | Affected selection, exact-diff cross-OS peer complement, elastic LPT shards (Sections 3–4) |
 
-Stop only when `T_actual` sits within small slack of `T_floor`, or the remaining gap is a measured, proven physical or toolchain bound.
+Keep **"meets latency SLO"** separate from **"close to `T_floor`"** — a 10-minute pipeline with a 10-minute floor is still unacceptable if the SLO is 2 minutes (it means the architecture/DAG itself must change, not merely tuning around the current floor).
+
+## 1b. Cold-start acceptance & proof of equivalence (new repos)
+
+A brand-new repository has no trusted affected graph, duration DB, or warm cache. Do not enable skips or node expansion until proven safe:
+
+1. **Start full and cold:** run the complete suite cold on both `pull_request` and `push: main`, recording the job DAG, per-host CPU/RAM peaks, queue wait, and cold/warm end-to-end latency against an explicit latency SLO tracked mechanically.
+2. **Prove equivalence before skipping:** a tree stamp may skip only checks whose **check set, inputs, and execution environment** match what produced the stamp (never let a narrow PR check set suppress main-only Python versions, packaging, audit, or SBOM jobs).
+3. **Never expand stale node IDs blindly:** historical test timings may place whole files, but splitting a file into individual node IDs is sound only when neither the file, any `conftest.py`/pytest config/test helper, nor any source dependency of that file changed since the recording (or when generated from a fresh collection manifest for the exact commit and environment).
 
 ## 2. Eliminate hops before tuning inside a job
 
@@ -48,7 +55,7 @@ Fan out only when parallel speedup exceeds runner spin-up and gate overhead.
 - **Allocatable bin-packing:** Size runner task reservations against measured `allocatable - reserved` node capacity (`sum(floor(C_i / r))`) while respecting host cgroup/slice memory caps (`slots_on_host * mem_req <= slice_mem_max`) and capping intra-slot worker counts (`w`) to allocated vCPUs. Fitting a full shard wave inside `P_eff` removes whole-wave queue cliffs at zero hardware cost without OOM or CPU thrash.
 - **Performance-core QoS and soft host affinity:** Run CI at normal/default QoS (never background or efficiency-core tiers on hybrid CPUs). Route native builds and simulator jobs to the fastest idle host with soft affinity so standalone runs land on fast silicon and overflow only when busy.
 - **Platform split:** Run portable stdlib, lint, and unit checks on cheap Linux pools, guard the split in the suite, and path-gate scarce native/GPU/simulator jobs to changed platform files (running full on dispatch or unreadable base).
-- **Sound cross-OS peer complement:** When a scarce OS (macOS, Windows, GPU) runs a superset of portable tests already verified on Linux, subtract the peer's covered set only under two strict invariants: (1) `dirty` **always** includes the current diff (`merge-base..HEAD`) even when recordings are current, so new or edited tests are never dropped or narrowed to stale item IDs; (2) fail closed (`ALL` / full selection) whenever `dirty` touches shared test config, any `conftest.py`, or test helpers, or whenever a lagging peer stamp crosses non-test source edits (which can shift transitive dependencies unless subtracting only the peer's live selected targets for this run). For unchanged files, drop files where `local <= peer` and narrow unchanged mixed files to scarce-OS-only item IDs.
+- **Sound cross-OS peer complement:** When a scarce OS (macOS, Windows, GPU) runs a superset of portable tests already verified on Linux, subtract the peer's covered set only under three strict invariants: (1) on selective PR runs, subtract **only** targets the peer will actually select and run for **this** diff (`peer_affected = ran(peer, pr_diff)`), never every node the peer ever ran historically (otherwise a shared test whose dependency on an edited module exists only on the scarce OS is skipped by both OSes); (2) `dirty` **always** includes the current diff (`merge-base..HEAD`) so new or edited tests are never dropped or narrowed to stale item IDs; (3) fail closed whenever `dirty` touches shared test config, any `conftest.py`, or test helpers, or whenever a lagging peer stamp crosses non-test source edits.
 - **Matrix-aware concurrency ceiling:** Keep total offered parallel jobs `N = |matrix_axes| * k + |siblings|` strictly below free pool slots (`N <= P_eff - 1`) — divide shard caps by matrix width (e.g., Python/OS versions) and subtract sibling jobs so a multi-axis dispatch never triggers a wave-2 queue cliff.
 
 ## 4. Balance shards and deduplicate per-shard work
