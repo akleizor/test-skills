@@ -11,8 +11,7 @@ Tiering means "run less often in the dev inner loop" - NOT "omit from the suite.
 The full suite still runs in CI, pre-commit, and before claiming done.
 Coverage stays 100% per `maintaining-full-coverage`.
 
-The "@pytest.mark.slow + skip in dev" rationalization fast-tests rejects (see SKILL.md rationalization table)
-is the failure mode this skill guards against - tiering is a scheduling optimization, not a coverage loophole.
+The "@pytest.mark.slow + skip in dev" rationalization is the failure mode this skill guards against — tiering is a scheduling optimization, not a coverage loophole.
 
 ## Python
 

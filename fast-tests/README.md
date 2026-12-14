@@ -24,7 +24,7 @@ Installs to `~/.agents/skills/fast-tests/` (or wherever your agent harness reads
 
 ```text
 fast-tests/
-  SKILL.md                          principles, decision tree, rationalization table
+  SKILL.md                          principles and profile-first decision tree
   README.md                         this file
   references/
     profiling.md                    where the time goes

@@ -5,16 +5,15 @@ Pay them once, before the suite (or before dispatching parallel agents), not onc
 
 ## Python
 
-Run `pip install` before fan-out so each agent or worker inherits a fully-populated environment.
-Reuse virtualenvs across agent runs rather than recreating them; creation itself is cheap, but the install step is not.
+Install dependencies before fan-out so each worker inherits a populated environment, and reuse virtualenvs across runs rather than rebuilding them.
 
-Default cache directory: `~/.cache/pip`.
-Virtualenv storage: `~/.local/share/virtualenvs` (pipenv) or wherever the venv tool stores them.
-Set `PIP_CACHE_DIR` explicitly in CI to make the location predictable.
+- With `uv`: build a relocatable lockfile-keyed virtualenv (`uv venv --relocatable` + `uv sync --locked --no-install-project`), publish its files read-only (`chmod a-w`) via atomic `rename` (never `mv` onto an existing directory), and give each job an isolated clone via same-filesystem hardlink (`cp -al` on Linux) or copy-on-write preserving symlinks (`cp -cRP` on macOS). Key on the lockfile, not the full project manifest, so non-dependency edits do not churn the cache.
+- With `pip`: set `PIP_CACHE_DIR` explicitly in CI (`~/.cache/pip` default). When network access is intermittent, pre-build a local wheel directory (`pip wheel --wheel-dir ./wheels -r requirements.txt`) and install offline (`--no-index --find-links ./wheels`).
 
-When network access is intermittent, pre-build a local wheel cache with `pip wheel --wheel-dir ./wheels -r requirements.txt`
-and install from it with `pip install --no-index --find-links ./wheels -r requirements.txt`.
-This eliminates the network round-trip entirely on warm runs.
+## CI runner caches
+
+- **Self-hosted runners:** Prefer persistent host-local caches (cloned per job via hardlink/CoW with read-only source files, never a shared writable symlink) and local bare git mirrors (`.git/objects/info/alternates`) over remote archive caches. Own cache eviction in one scheduled host pruner with liveness checks, never in-job age timers shorter than max job timeout.
+- **Ephemeral hosted runners:** Lockfile-only cache keys miss compiled test and lint objects once a primary key hits. Key incremental compiler caches (`GOCACHE`, `CARGO_TARGET_DIR`) by source + lockfile hashes with prefix `restore-keys` shared across test and lint jobs, and compile multiple test binaries sequentially inside each VM so the build cache is reused cleanly.
 
 ## JVM
 
