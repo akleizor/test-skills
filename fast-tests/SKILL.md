@@ -42,8 +42,6 @@ If none of these fits because production code tangles a slow dependency directly
 
 ## References
 
-Relative paths below assume the full installed skill. Only `references/ci-pipeline.md` is mirrored in this repository; the other nine files ship in the upstream `akleizor/test-skills` package at pinned commit `553315b5203033c9595ef07a8d1e740e49bd71d7`: https://github.com/akleizor/test-skills/tree/553315b5203033c9595ef07a8d1e740e49bd71d7/fast-tests/references.
-
 - `references/profiling.md` — per-language profilers and phase cues.
 - `references/parallelism.md` — xdist, Gradle parallel, xUnit collections, hybrid CPU sizing.
 - `references/shared-fixtures.md` — amortizing fixture setup safely.
