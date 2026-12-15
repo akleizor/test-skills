@@ -1,81 +1,106 @@
 # CI/CD pipeline optimization
 
-Push standalone CI wall clock (`pull_request` and `push: main`) toward its theoretical hardware floor without weakening security, live-data, or contract checks.
+Push standalone CI wall clock (`pull_request` and `push: main`) toward its hardware floor without weakening security, live-data, or contract checks. Sections 1–4 are the portable core; Section 5 holds two audited deployment recipes (hosted ephemeral VM + remote CAS; this repo's self-hosted Nomad / testmon / macOS sims).
 
-## 1. Compute the theoretical lower bound before tuning
+## 1. Bound the work, separate clocks, price contention
 
-A pipeline that applies every technique below and still takes 10 minutes is still wrong. Before editing any workflow, bound the minimum achievable makespan from first principles (Graham/Brent DAG work–span theorem) with setup, artifact transfers, and cross-pool dependency edges modeled inside the DAG:
+Model setup, artifact transfers, and cross-pool edges inside the DAG, then bound makespan with Graham/Brent:
 
 ```text
 T_floor = max(T_span_DAG, max_r (T_work_min(r) / (P_eff(r) * w_eff(r))))
 ```
 
-- **`T_span_DAG`** — longest serial dependency chain through the whole workflow DAG, summing irreducible dispatch, checkout, setup, artifact transfer, and unsplittable work along that critical chain (a 300 s Linux build feeding a 300 s macOS test has `T_span_DAG >= 600 s` plus handoff overhead, never `max(300, 300)`). No shard count beats `T_span_DAG`.
-- **`T_work_min(r)`** — minimal sound serial CPU work on pool `r`: the transitive closure of checks and tests whose inputs, execution environment, or check set changed since the last proven-equivalent run (`0` only when the exact check set and inputs match a verified stamp).
-- **`P_eff(r)` and `w_eff(r)`** — effective free concurrent runner slots in pool `r` (`sum(floor(allocatable_i / task_reservation))` bounded by host cgroup/slice limits minus concurrent workloads) and effective intra-slot worker parallelism (`w_eff` degrades when host CPUs are oversubscribed).
+- `T_span_DAG`: longest serial dependency chain (dispatch, checkout, setup, transfer, unsplittable work). A 300 s build feeding a 300 s test has `T_span_DAG >= 600 s` plus handoff, not `max(300, 300)`.
+- `T_work_min(r)`: minimal sound serial CPU work on pool `r` — transitive closure of checks/tests whose inputs, environment, or check set changed since a proven-equivalent run; `0` only with an exact verified stamp.
+- `P_eff(r)` / `w_eff(r)`: effective free slots and intra-slot workers. `P_eff` is capacity after reservations/shared slice limits, not installed cores; `w_eff` degrades under oversubscription.
 
-Two secondary approximations guide sharding and queueing (state and verify their assumptions against measured shard makespans):
+Approximations to validate against measured waits and shard makespans:
 
-- **Bulk-arrival wave cliff vs steady-state queueing (estimate):** Under equal-duration jobs arriving together onto `P_eff` idle identical slots (`D^[N]/D/c`), offering `N = |matrix_axes| * k + |siblings|` concurrent jobs yields wave wait `T_queue ≈ (ceil(N / P_eff) - 1) * T_shard` (zero while `N <= P_eff`, jumping by a wave once `N > P_eff`; reserving 1 slot is optional headroom for concurrent runs; mixed-duration siblings smooth the step). Across concurrent PR batches arriving at rate `λ` (`M^[N]/G/c`), steady-state utilization uses the full batch service sum: `ρ = λ * E[sum_i S_i] / c < 1`.
-- **Shard knee (`k*`, estimate):** Assuming balanced shards, no queueing, and incremental setup `c_setup` (plus fan-out + fan-in gate latency `c_hop`), `T(k) ≈ c_hop + c_setup + T_slot / k` bounded below by `T_span_DAG`, where `T_slot = T_work_min / w_eff`. Fanout beats 1-hop inline only when `T_slot > (k / (k - 1)) * (c_hop + c_setup)`, and stops paying once `T_slot / k <= max(T_span, budget)`.
+- Bulk-arrival wave cliff: `N = |matrix_axes| * k + |siblings|` on `P_eff` idle slots gives `T_queue ≈ (ceil(N / P_eff) - 1) * T_shard` (zero while `N <= P_eff`, then a wave); concurrent PR batches at rate `λ` need `ρ = λ * E[ΣS_i] / c < 1`.
+- Shard knee: balanced, no-queue `T(k) ≈ c_hop + c_setup + T_slot / k` (bounded by `T_span_DAG`). Fan-out beats 1-hop inline only when `T_slot > (k / (k - 1)) * (c_hop + c_setup)` and stops paying once `T_slot / k <= max(T_span, budget)`.
 
-Separate three measured clocks on real standalone PR and push runs — **queue wait** (`started_at - created_at`), **job wall clock** (`completed_at - started_at`), and **observed makespan** (`max(completed_at) - run_created_at`, which includes queue delay and is not `T_span_DAG`) — then diagnose `T_actual - T_floor`:
+**Cost and burst contention.** Capacity is shared and bursty; formulas are estimates, not guarantees `N <= P_eff - 1`. Keep headroom and cap fan-out. Measure cost separately: runner-seconds per landing, failed/rerun shares, dedupe hit rate, p50/p95 duration. More runner-minutes is not cheaper; self-hosted pools delay user work, cloud pools bill per minute. Track cost apart from latency SLOs with one shard/budget owner.
 
-| Dominant gap term | What it proves | Primary lever |
+| Clock | Definition | Includes |
 | --- | --- | --- |
-| `T_queue >> T_dispatch` | Wave overflow (`N > P_eff`), multi-axis matrix burst, or stranded node capacity | Allocatable bin-packing, matrix-aware concurrency ceiling (Section 3) |
-| `T_setup >> c_min` | Multi-hop handoffs, archive cache I/O, or per-shard duplicate work | Hop elimination (Section 2), static dedup & host caches (Sections 4–5) |
-| `T_span_DAG` dominates | Serial cross-pool chain, monolithic build, unsplit mega-test, or repeated stateful setup | DAG flattening, node expansion (Section 4), incremental builds & env stamps (Section 5) |
-| `T_work_min / (P_eff * w_eff)` dominates | Running unaffected tests, duplicating portable tests on scarce OS, or CPU oversubscription | Affected selection, exact-diff cross-OS peer complement, elastic LPT shards (Sections 3–4) |
+| Queue wait | job `started_at - created_at` (clamp negative to `0`) | scheduling, shortage, wave overflow |
+| Job wall clock | job `completed_at - started_at` | checkout/setup + work, not queueing |
+| Observed makespan | `max(job completed_at) - run_created_at` | queue + fan-out + gate; not `T_span_DAG` |
 
-Keep **"meets latency SLO"** separate from **"close to `T_floor`"** — a 10-minute pipeline with a 10-minute floor is still unacceptable if the SLO is 2 minutes (it means the architecture/DAG itself must change, not merely tuning around the current floor).
+Do not derive queue wait from run timestamps when job timestamps exist; never label a job span as makespan. Diagnose `T_actual - T_floor`: queue wait → capacity/spread/fan-out cap; setup → fewer hops, once-per-run checks, caches, single metadata read; `T_span_DAG` → flatten DAG, expand mega-tests, incremental builds, env stamps; residual work → affected selection, optional cross-OS complement, elastic LPT shards, oversubscription. Keep **"meets latency SLO"** separate from **"close to `T_floor`"**: a 10-minute floor still misses a 2-minute SLO — change the DAG. An SLO is a named rolling-window objective over measured outcomes; a target or trend alone is not an SLO.
 
-## 1b. Cold-start acceptance & proof of equivalence (new repos)
+## 2. Generic TIA contract, shards, and static checks
 
-A brand-new repository has no trusted affected graph, duration DB, or warm cache. Do not enable skips or node expansion until proven safe:
+Expose test-impact analysis behind one language-neutral, local/CI-shared contract. `mode` is `all` (run the superset), `selected` (run the listed targets/shards), or `none` (verified no-test change):
 
-1. **Start full and cold:** run the complete suite cold on both `pull_request` and `push: main`, recording the job DAG, per-host CPU/RAM peaks, queue wait, and cold/warm end-to-end latency against an explicit latency SLO tracked mechanically.
-2. **Prove equivalence before skipping:** a tree stamp may skip only checks whose **check set, inputs, and execution environment** match what produced the stamp (never let a narrow PR check set suppress main-only Python versions, packaging, audit, or SBOM jobs).
-3. **Never expand stale node IDs blindly:** historical test timings may place whole files, but splitting a file into individual node IDs is sound only when neither the file, any `conftest.py`/pytest config/test helper, nor any source dependency of that file changed since the recording (or when generated from a fresh collection manifest for the exact commit and environment).
+```json
+{
+  "input": {
+    "changed_files": ["src/a.py", "tests/test_a.py"],
+    "timing_db": {"stamp": "<commit>", "tests": {"tests/test_a.py::t": 1.2}},
+    "environment": {"os": "...", "toolchain": "...", "check_set": "..."}
+  },
+  "output": {
+    "mode": "selected",
+    "shards": [{"id": "1/2", "targets": ["tests/test_a.py"]}],
+    "targets": ["tests/test_a.py"]
+  }
+}
+```
 
-## 2. Eliminate hops before tuning inside a job
+- **Fail closed:** missing/corrupt/stale/unreadable timing data, unknown path, changed test file, shared config/conftest/fixture/helper edit, or environment mismatch returns `mode: "all"`. A changed test must run even if omitted by timing data; `none` only for a verified no-test change.
+- **Freshness:** skip only when the stamp covers the merge base (or exact recorded revision/environment); stale data runs the whole suite for changed unlisted tests and ignores stale peer data.
+- **Elastic LPT:** pack into `min(slot_cap, ceil(T_slot / budget_s))` shards by recorded durations (file-size fallback), never tier counts or filename round-robin. Expand an unchanged mega-file into node IDs only when it exceeds `total_weight / shards` and metadata is current; changed files/config/helpers/deps keep the whole file.
+- **Isolation and static checks:** separate real-clock/sleep-bound tests; serialize shared-output writers; `plan` reads metadata once and passes target lists. Run repo-wide lint/boundary/schema checks once (dedicated job overlapped with selection, or shard `1/N`), with explicit `RUN_CHECKS=0` on `2/N..N/N`, and assert the check job ran. Keep local/CI gate entrypoints identical.
+- **Cold-start acceptance (new repos):** start full/cold on PR and main; record DAG, CPU/RAM peaks, queue wait, cold/warm latency vs a tracked SLO; enable skips/expansion only after proving equivalence.
 
-Every job boundary adds runner spin-up, checkout, and handoff latency (`T_hops`).
+## 3. Hops, scoped stamps, merge queue, post-submit bisect
 
-| Case | Pattern | Effect |
-| --- | --- | --- |
-| Identical verified merge tree on `push: main` | **0-hop dedupe:** stamp the verified PR merge-tree SHA; skip re-running when `push: main` matches it | Push finishes in one preflight step (`T_work_min = 0`) |
-| Small PR or docs-only change (`T_slot <= (k / (k - 1)) * (c_hop + c_setup)`) | **1-hop inline:** run affected checks directly inside `plan`, stamp, and skip the fan-in gate | Avoids fan-out and gate spin-up |
-| Multi-job matrix needing compiled binaries | **Zero serial prebuild hop:** launch matrix jobs directly after `plan` with incremental compiler caches instead of compiling and uploading large test artifacts on one VM | Cuts a full build and transfer hop off the critical path |
+| Case | Pattern |
+| --- | --- |
+| Identical verified tree/scope/env | **0-hop dedupe:** push skips when a same-repo unexpired scoped stamp proves the tree |
+| Small PR (`T_slot <= (k/(k-1))*(c_hop+c_setup)`) | **1-hop inline:** affected checks run in `plan`, which stamps, gate skips |
+| One scarce-OS job only | **2-hop solo:** `plan` names the solo job; it stamps; gate skips only on its `success`, fails on failure/cancel |
+| Multiple shards | **Fan-out with no prebuild hop:** matrix jobs after `plan` use incremental compiler caches, not a single-VM build+upload artifact hop |
 
-Fan out only when parallel speedup exceeds runner spin-up and gate overhead.
+**Scoped stamps:** key by `(tree, check_scope, environment_digest)` — `ci-green-tree-<tree>-<scope_hash>` with `full`/`selective`, env digest, and event/ref isolation. Selective PR proof never suppresses full `main`; identical full main push in the same env may reuse proof. Guard with repository ID and refuse to stamp unless `HEAD == github.sha`. Fail closed on mismatch; narrow PR checks must not bypass main-only Python versions, packaging, audit, or SBOM.
 
-## 3. Match workload to hardware, bin-packing, and cross-OS complement
+**Merge queue and post-submit.** Serialize landing: rebase onto main or batch queued changes, test the actual merge/stack top, re-check the base before merging (never merge stale green), fall back to members if a batch fails. On main, rerun red once for flakes, compare failures test-by-test with the prior green head or bisect to the first bad commit, revert/roll back, and route to the author. Never leave main red indefinitely.
 
-- **Allocatable bin-packing:** Size runner task reservations against measured `allocatable - reserved` node capacity (`sum(floor(C_i / r))`) while respecting host cgroup/slice memory caps (`slots_on_host * mem_req <= slice_mem_max`) and capping intra-slot worker counts (`w`) to allocated vCPUs. Fitting a full shard wave inside `P_eff` removes whole-wave queue cliffs at zero hardware cost without OOM or CPU thrash.
-- **Performance-core QoS and soft host affinity:** Run CI at normal/default QoS (never background or efficiency-core tiers on hybrid CPUs). Route native builds and simulator jobs to the fastest idle host with soft affinity so standalone runs land on fast silicon and overflow only when busy.
-- **Platform split:** Run portable stdlib, lint, and unit checks on cheap Linux pools, guard the split in the suite, and path-gate scarce native/GPU/simulator jobs to changed platform files (running full on dispatch or unreadable base).
-- **Sound cross-OS peer complement:** When a scarce OS (macOS, Windows, GPU) runs a superset of portable tests already verified on Linux, subtract the peer's covered set only under three strict invariants: (1) on selective PR runs, subtract **only** targets the peer will actually select and run for **this** diff (`peer_affected = ran(peer, pr_diff)`), never every node the peer ever ran historically (otherwise a shared test whose dependency on an edited module exists only on the scarce OS is skipped by both OSes); (2) `dirty` **always** includes the current diff (`merge-base..HEAD`) so new or edited tests are never dropped or narrowed to stale item IDs; (3) fail closed whenever `dirty` touches shared test config, any `conftest.py`, or test helpers, or whenever a lagging peer stamp crosses non-test source edits.
-- **Matrix-aware concurrency ceiling:** Keep total offered parallel jobs `N = |matrix_axes| * k + |siblings|` strictly below free pool slots (`N <= P_eff - 1`) — divide shard caps by matrix width (e.g., Python/OS versions) and subtract sibling jobs so a multi-axis dispatch never triggers a wave-2 queue cliff.
+## 4. Platform split, fail-closed gates, hermeticity, flakes
 
-## 4. Balance shards and deduplicate per-shard work
+**Platform split and optional peer complement.** Run portable checks on cheap Linux; select scarce native/GPU/sim work from changed evidence. Prefer an explicit marker (`pytest.mark.darwin`) plus timing/dependency data over path globs; default to running the scarce platform on missing/stale/unreadable evidence; dispatch forces the full set. Cross-OS peer complement is **optional**: subtract covered targets only when enabled, only targets the peer will select for this diff (`peer_affected = ran(peer, pr_diff)`), current diff always in `dirty`, and fail closed on shared config/conftest/helper or non-test edits across a lagging peer stamp. Otherwise run the superset.
 
-- **Duration-weighted elastic LPT:** Pack targets across `min(slot_cap, ceil(T_slot / budget_s))` shards using recorded test durations (falling back to file size when recordings are absent), never hardcoded tier counts or filename round-robin.
-- **Mega-file node expansion:** When an unchanged test file exceeds `total_weight / shards` and recorded item metadata is current, expand it into test node IDs so its tests spread across shards and lower `T_span`.
-- **Once-per-run static checks inside one entrypoint:** Keep a single gate command for local and CI parity, but run repo-wide static checks (lint, import/architecture boundaries, schema checks) once on shard `1/N` (and on local or 1-hop inline runs) via a dedicated opt-in skip flag on shards `2/N..N/N`. Short-circuit pre-staged virtualenv sync (via a repo-specific flag, never overloading standard tool env vars) and exact-revision browser/tool presence probes before invoking package managers.
-- **Separate real-clock / sleep-bound tests:** Size per-package shard counts so tests with real-time waits or deadline bounds never collide in the same worker bucket.
-- **Serialize shared-output writers:** Keep steps that mutate a shared build directory serialized in one job so concurrent writers never race, while sharding read-only unit suites in parallel.
-- **Single metadata reader:** Have `plan` read test-impact metadata once and pass target lists to shards so every shard does not re-restore the same cache.
+**Fail-closed fan-in and hygiene.** Never skip/weaken security, live-data, or contract suites. Gate uses `if: always()`, requires `success` for every expected job, accepts `skipped` only for explicit path-gated/not-needed jobs, and rejects `startup_failure`, `cancelled`, `action_required`, `timeout`, and unknown states. No verdict step uses `continue-on-error: true` (only non-verdict publication like artifact upload). Enforce pinned action SHAs, least-privilege permissions, job timeouts, `persist-credentials: false`, no full remote cache action on self-hosted jobs, and canonical gate shape (`actionlint`/`zizmor` only when installed).
 
-## 5. Runner caches, incremental builds, and environment stamps
+**Hermeticity, CAS, caches, env stamps.** Pin toolchains/lockfiles/image digests/actions; isolate secrets/home/network (dedicated user, temp HOME/TMPDIR); verify exact-revision probes first. Key immutable caches by content hash (lockfile + toolchain + flags + sync args + inputs); publish atomically (rename/symlink); read-only files cloned CoW/hardlink; last-use eviction. Persistent runners suit host-local caches; ephemeral VMs need remote CAS/artifact store/pre-baked image with digest check. mtime-preserving mirrors (`rsync -rc`) must compile **incrementally**. Memoize pure whole-tree checks by exact `(compiler_version, sdk_version, flags, input_hashes)`; unreadable base runs the check. Stamp slow stateful setup (simulator/browser settings, seeded schema, warm-up) only after success, inside the instance data dir or invalidated on erase/recreate. Reuse relocatable venv/tool caches via explicit actions/flags keyed by lockfile/toolchain, not overloaded tool env vars.
 
-- **Host-local caches:** Keep dependency and compiler caches off remote archive round-trips (host-local CoW/hardlink clones on self-hosted runners; source-hashed incremental compiler caches on hosted runners). See `references/pre-warming.md`.
-- **Incremental compilation on mtime-preserving slots:** When a persistent build workspace syncs ephemeral checkouts via checksum-preserving mirror (`rsync -rc`), compile in **incremental** mode (never whole-module/full-rebuild mode) so unchanged object and module artifacts survive across runs and `T_span` scales with changed files rather than repo size.
-- **Content-addressed pure-check memoization:** Memoize pure whole-tree checks (whole-app typecheck, codegen, static schema checks) in a host cache keyed by `(compiler_version, sdk_version, target_flags, sorted_input_hashes)` so unchanged inputs complete in ~0s. Never swallow hash-command errors, and bound disk growth with scheduled eviction.
-- **Stateful persistent-environment stamps:** On long-lived emulators, simulators, browsers, or containers, stamp slow idempotent one-time configuration (UI/locale/accessibility settings, seeded schema, daemon warm-up) **only after the setup command succeeds** (guard explicitly where shell `set -e` is disabled inside `if` conditions) and store the stamp inside the instance's own data directory (or invalidate on every erase/recreate path). See `references/persistent-environments.md`.
+**Flakes, quarantine, rollback.** Rerun failed/cancelled at most once; a rerun pass is a flake signal, not proof the original failure was irrelevant. Track attempts and rolling flake rate per test/job; compare PR failing test names with main. Quarantine **individual** flaky tests (not suites/jobs) with owner, reason, issue link, and expiry/review date; keep security/live-data/contract checks out and fix causes. Roll back red main after its one rerun instead of fixing forward.
 
-## 6. Non-negotiable guardrails
+## 5. Deployment recipes
 
-- Never skip, weaken, or path-exclude security, live-data, or contract suites.
-- Keep the fan-in gate fail-closed (`if: always()`, requiring `success` for expected jobs and accepting `skipped` only for legitimate path-gated skips — never `startup_failure`, `cancelled`, or `continue-on-error: true`).
-- Enforce workflow hygiene mechanically (`zizmor`, `actionlint`, and repo contract checks) rather than prose alone.
+### A. Ephemeral cloud VM + remote CAS
+
+One fresh hosted VM per job (`runs-on: ubuntu-24.04` in `lib/harness/hive_repo.py` `render_ci_workflow(trust="public")`), no persistent state or self-hosted labels on public repos. `ci_workflow_problems` enforces read-only permissions, pinned 40-char SHAs, timeouts `1..120`, `persist-credentials: false`, no job-level `continue-on-error`, canonical gate shape. `plan` runs `./.github/actions/ci-dedupe` (scoped stamp, same-repo), restores a lockfile-keyed relocatable venv via `./.github/actions/ci-uv-venv`, runs the gate, publishes `./.github/actions/ci-stamp`; fallback `test` runs when not inline; `ci-gate` (`if: always()`) checks expected jobs. `ci-uv-venv`/`ci-node-modules` key lockfile/toolchain + OS/version + sync args, clone CoW/hardlink, publish atomically; hosted VMs discard `$HOME/.cache`, so wire keys to a remote CAS/artifact store or pre-baked image, verify digests, install on miss. Remote timing data skips only if its stamp covers the merge base, else `mode: all`.
+
+### B. Self-hosted Nomad / testmon / macOS-simulator harness
+
+- **QoS and placement.** `qos.py` puts interactive work at default priority, CI and Hive at utility, maintenance in background. The macOS runner applies `taskpolicy`; Linux uses `ci.slice`. Nomad **spreads** Linux slots across eligible hosts. Slot arithmetic is not a bin-packing placement policy.
+- **Verification hops.** `ci.yml` can reuse an equivalent full main proof (0 test hops), run a small Linux selection inside `plan` (1), or name a sole Darwin `solo_job` (2). The solo worker stamps only on success. Multiple workers require the fan-in gate. A scaffold with deployment must still prove deployment on main, even after an inline pass.
+- **Platform split.** `gate-darwin` runs `pytest -m darwin`; Linux runs portable tests. The planner uses recorded dependencies, marked tests and configured forced paths to decide whether Darwin is needed. The live workflow does not pass `--exclude-peer`. Enable that optional complement only under the current-diff rules in Section 4.
+- **Capacity and cost.** `ci_plan.py` counts slots by summing `min(allocatable_cpu // cpu_request, allocatable_memory // memory_request)` over eligible hosts. For known work, `shards = min(slot_cap, max_shards, ceil(serial_seconds / job_budget_s))`; no work needs zero shards. Without timings, full runs fan out and targeted runs start with one shard. The workflow sets the budget and inline cutoff, `bin/affected` supplies timings and balances shards, and `ci_trends` reports `runner_seconds_per_landing`. That cost trend is not a latency SLO.
+- **Static checks.** `plan` starts `make gate-checks` alongside selection and waits for its result. Inline Linux tests and every Linux shard use `RUN_CHECKS=0`; there is no static-check shard. `gate-darwin` handles native tests and its separate harness checks.
+- **Workers per slot.** On Linux, `ci_plan --workers` intersects `nproc`, the slot reservation and finite cgroup v2 `cpu.max` quotas up the cgroup ancestry; sub-core quotas get one worker. `ci-job` passes the allocation's MHz/core budget into its separate systemd unit. On Darwin, use `max(1, min(6, performance_cores - 1))`; fall back to physical cores, then one worker. `conftest.py` can use fewer workers for small target lists.
+- **Cache and recording.** Publish immutable host-local generations by rename and move the `latest` symlink atomically. Give jobs private dependency copies; reclaim idle copies without evicting a live owner. `testmon.yml` checks out the triggering SHA. `make testmon-data` records from the restored stamp, not the previous commit, and falls back to full recording when ancestry, coverage or shared configuration cannot support an incremental proof.
+
+**What the SLOs measure.** The Collector emits `github.job`, not workflow-run spans. `work_telemetry.py` judges the following daily objectives at 95%:
+
+| SLO | Good evidence |
+| --- | --- |
+| `ci-queue` | Job waited less than 60 s. |
+| `ci-duration` | Non-timeout job at or below its historical p95, bounded to 60–180 s. |
+| `ci-makespan` | Per CI run attempt, last non-skipped/non-cancelled job completion minus earliest observed job creation (start minus queue). No timeout; historical p95 bounded to 120–900 s. This excludes delay before GitHub created the first job. |
+| `ci-flake` | Among finally successful jobs, **no observed earlier failed or timed-out attempt** for that run and task. Duplicate spans and unrelated rerun-all successes do not count as recovered failures. This is a job-level proxy, not a per-test flake rate. |
+| `testmon-fresh` | Failures and timeouts count even on manual runs. For a job seen in the prior week, expect success after the latest successful Hive landing once the two-hour grace expires. An idle or never-observed lane supplies no absence signal. A successful job span is not itself a commit stamp. |
+
+The merge gate compares named failures with main, permits one diagnostic rerun, and rolls back a red landing. Per-test quarantine is a portable policy, not a feature of this adapter. Isolate privileged native tests in a dedicated runner account; cache simulator setup inside that simulator and invalidate its stamp on erase.

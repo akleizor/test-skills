@@ -34,13 +34,15 @@ Pick the branch that matches the measured bottleneck:
 6. **Mixed fast and slow tests blocking the inner loop** → tier by *measured* wall clock (never unit-vs-integration label); run the fast tier on edits and the full suite pre-commit, in CI, and before claiming done — never skip or omit tests. See `references/tiering.md`.
 7. **Subprocess spawn volume dominating (hundreds/thousands of short-lived CLI/git/compiler calls, workers I/O-blocked)** → instrument the subprocess chokepoint to attribute `(argv, cwd, stack)`. First eliminate redundant production spawns (speeds production too); then consider a **verified fake** backed by a parametrized contract suite against both real and fake — never swap in a different in-process library reimplementation. Guard the win by asserting on deterministic spawn counts. See `references/verified-fakes.md`.
 8. **Redundant tests repeating the same path, act, or setup** → folding or deleting redundant tests is a sanctioned lever (distinct from skipping tests or lowering coverage); hand off to `writing-tests` to execute its consolidation and proof steps. Note: folding N functions into N parametrize cases saves time only when repeated acts, setups, or spawns are eliminated.
-9. **CI/CD pipeline wall clock above its hardware floor (multi-hop jobs, scarce-hardware pins, archive-cache I/O, uneven shards, runner queueing)** → compute the DAG work–span lower bound (`T_floor = max(T_span_DAG, max_r(T_work_min(r) / (P_eff(r) * w_eff(r))))`), separate observed makespan, queue wait, and job wall clock, and attack the dominant gap term (hops, bin-packing, exact-diff cross-OS peer complement, elastic shards, static dedup, incremental/memoized caches, env stamps) while keeping gates fail-closed and caches proof-backed. See `references/ci-pipeline.md` (and `references/pre-warming.md` for runner caches).
+9. **CI/CD pipeline wall clock above its hardware floor (multi-hop jobs, scarce-hardware pins, archive-cache I/O, uneven shards, runner queueing)** → compute the DAG work–span lower bound (`T_floor = max(T_span_DAG, max_r(T_work_min(r) / (P_eff(r) * w_eff(r))))`), separate observed makespan, queue wait, and job wall clock, and attack the dominant gap term. Use the portable core in `references/ci-pipeline.md`: generic JSON TIA contract, elastic duration-weighted shards, 0/1/2-hop scoped green stamps, merge-queue landing and post-submit rollback/bisect, fail-closed fan-in, hermeticity and content-addressed caches, per-test flake quarantine, and cost/burst contention. Then apply a deployment recipe: ephemeral cloud VM + remote CAS, or self-hosted Nomad/testmon/macOS simulators (see `references/pre-warming.md` for runner caches).
 
 **Instrumentation swaps (coverage tracer, profiler):** A/B the semantic output (line-by-line coverage diff) as well as wall clock before flipping anything a gate reads.
 
 If none of these fits because production code tangles a slow dependency directly into logic, refactor production code so the dependency is injectable — never exclude tests or fake the verify.
 
 ## References
+
+Relative paths below assume the full installed skill. Only `references/ci-pipeline.md` is mirrored in this repository; the other nine files ship in the upstream `akleizor/test-skills` package at pinned commit `553315b5203033c9595ef07a8d1e740e49bd71d7`: https://github.com/akleizor/test-skills/tree/553315b5203033c9595ef07a8d1e740e49bd71d7/fast-tests/references.
 
 - `references/profiling.md` — per-language profilers and phase cues.
 - `references/parallelism.md` — xdist, Gradle parallel, xUnit collections, hybrid CPU sizing.
@@ -51,4 +53,4 @@ If none of these fits because production code tangles a slow dependency directly
 - `references/tiering.md` — wall-clock tiering configuration.
 - `references/pitfalls.md` — sleep, timeout, round-trip, and durable-storage anti-patterns.
 - `references/verified-fakes.md` — contract suites, payoff-floor measurement, and spawn-count guards.
-- `references/ci-pipeline.md` — CS work–span lower bound, gap diagnosis, hop elimination, bin-packing, cross-OS complement, elastic LPT sharding, caches, env stamps, fail-closed gates.
+- `references/ci-pipeline.md` — portable core (DAG work–span bound, three clocks, cost/burst contention, generic JSON TIA + elastic LPT shards, 0/1/2-hop scoped stamps, merge queue + post-submit bisect, fail-closed fan-in, hermeticity/CAS, per-test flake quarantine) and deployment recipes (ephemeral cloud VM + remote CAS; self-hosted Nomad/testmon/macOS sims).
