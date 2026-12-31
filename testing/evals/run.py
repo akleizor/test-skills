@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Run fast-tests skill evals - produce response.md files the grader consumes.
+"""Run testing skill evals - produce response.md files the grader consumes.
 
 Reads evals.json, invokes the coding agent (via `claude -p`) per
-(eval, config, run). All fast-tests evals are single-turn.
+(eval, config, run). All testing evals are single-turn.
 
 Output layout (matches what grade.py expects):
 
@@ -16,7 +16,7 @@ Output layout (matches what grade.py expects):
 
 Configuration:
 - with_skill: SKILL.md is prepended to the prompt so the agent has the
-  fast-tests guidance in context.
+  testing guidance in context.
 - without_skill: just the eval prompt. Baseline.
 
 Both configs run with --disable-slash-commands so the agent can't reach
@@ -55,9 +55,9 @@ Respond to the user as you would in a real session. Write ONLY the text of the c
 """
 
 
-SKILL_SECTION_WRAPPER = """## Skill available: fast-tests
+SKILL_SECTION_WRAPPER = """## Skill available: testing
 
-You have the fast-tests skill available. Apply its guidance to every user request. The skill content:
+You have the testing skill available. Apply its guidance to every user request. The skill content:
 
 ---
 {skill_md}
@@ -166,7 +166,7 @@ def write_eval_metadata(eval_dir: Path, eval_entry: dict):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Run fast-tests skill evals")
+    parser = argparse.ArgumentParser(description="Run testing skill evals")
     parser.add_argument("--evals", required=True, help="Path to evals.json")
     parser.add_argument(
         "--skill-md", required=True, help="Path to SKILL.md (used for with_skill)"
