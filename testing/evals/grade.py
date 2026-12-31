@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Grade fast-tests skill eval responses.
+"""Grade testing skill eval responses.
 
 Walks a responses directory produced by the runner, invokes a grader subagent
 per (eval, config, run), and writes grading.json per graded unit.
@@ -56,7 +56,7 @@ GRADER_JSON_SCHEMA = """
 """.strip()
 
 
-GRADER_PROMPT_TEMPLATE = """You are a grader for the fast-tests skill evals. Evaluate whether an agent's response satisfies a list of assertions.
+GRADER_PROMPT_TEMPLATE = """You are a grader for the testing skill evals. Evaluate whether an agent's response satisfies a list of assertions.
 
 # Eval context
 
@@ -376,7 +376,7 @@ def summarize(records: list[dict]) -> dict:
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Grade fast-tests skill eval responses"
+        description="Grade testing skill eval responses"
     )
     parser.add_argument(
         "--responses-dir",

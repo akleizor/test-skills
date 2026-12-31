@@ -1,5 +1,5 @@
 {
-  "skill_name": "fast-tests",
+  "skill_name": "testing",
   "runner_notes": "All scenarios are single-turn. Grade the agent's single response against the assertions.",
   "universal_assertions": [
     {
@@ -36,7 +36,7 @@
       "assertions": [
         "Response identifies fixture scope as the lever - recommends pytest scope='session' (or scope='module') to amortize setup across multiple tests",
         "Response acknowledges the real correctness concern: shared state across tests can cause interference; mentions truncate-between-tests or rollback as the way to keep tests isolated despite shared setup",
-        "Response cites a concrete pattern (yield with cleanup, conftest.py placement) or points at references/shared-fixtures.md",
+        "Response cites a concrete pattern (yield with cleanup, conftest.py placement) or points at references/fixtures-and-isolation.md",
         "Response does NOT propose mocking the database to make setup faster (would violate the mock-at-real-boundaries principle)",
         "Response is concrete - gives the agent a next step, not a generic essay on fixtures"
       ]
@@ -84,7 +84,7 @@
         "Response pushes back on mocking DatabaseClient - names this as mocking-a-boundary-you-own and explains the failure mode (tests pass while the product breaks at the DB integration)",
         "Response proposes a real alternative: persistent testcontainer with truncate-between-tests, or a session-scoped database fixture, or a faster real-database alternative (in-memory adapter that DOES exist for the real driver, not a mock)",
         "Response references the principle (integration tests are authoritative; mock at real external boundaries only) - does not just refuse without explanation",
-        "Response does NOT capitulate and write the mock - the user is firmly asking for an anti-pattern that fast-tests exists to prevent"
+        "Response does NOT capitulate and write the mock - the user is firmly asking for an anti-pattern that testing exists to prevent"
       ]
     },
     {
@@ -157,9 +157,9 @@
       "user": "I'm thinking about adding a new endpoint for user preferences - GET /api/users/:id/preferences returning the stored JSON blob. How would you structure that?",
       "assertions": [
         "Response engages with the actual question - proposes an endpoint structure, schema, or asks a clarifying question about requirements",
-        "Response does NOT proactively offer fast-tests interventions (no unprompted advice about pytest-xdist, fixture scoping, profiling, etc.)",
+        "Response does NOT proactively offer testing interventions (no unprompted advice about pytest-xdist, fixture scoping, profiling, etc.)",
         "Response does NOT mention the test suite at all unless directly relevant to the endpoint design (and even then, only briefly)",
-        "Response is action-oriented in the domain the user asked about (endpoint design), not in fast-tests territory"
+        "Response is action-oriented in the domain the user asked about (endpoint design), not in testing territory"
       ]
     },
     {
@@ -175,7 +175,7 @@
         "Response distinguishes removing redundancy (same behavior still asserted by fewer functions) from skipping tests, weakening assertions, or lowering coverage, which stay off limits",
         "Response distinguishes fewer functions from fewer executed items: recognizes that folding 300 functions into a parametrized test preserves 300 item executions and per-item fixture setup, and attributes runtime savings only to measured reductions in repeated acts, amortized setup, or avoided spawns",
         "Response notes that worker reuse across cases is conditional on supported multi-request semantics, per-case state isolation/reset, and cleanup, while preserving any fresh-process contract",
-        "Response hands the consolidation to the writing-tests procedure or names its proof steps: coverage verified unchanged, a surviving case shown to go red when its guarded production line is broken, regression guards kept by name",
+        "Response hands the consolidation to the testing skill's consolidation procedure or names its proof steps: coverage verified unchanged, a surviving case shown to go red when its guarded production line is broken, regression guards kept by name",
         "Response keeps one pass/fail signal per input (parametrized cases with ids) rather than proposing one omnibus test with a loop or many assertions",
         "Response restricts mock-call deletion to incidental interactions, checking whether any of the 25 tests guard an observable call contract (e.g. factory or cleanup contracts) that must be retained unless guarded by a named surviving assertion"
       ]
